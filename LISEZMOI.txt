@@ -1,0 +1,42 @@
+﻿ROBOGESTION : scripts Robocopy sans droits administrateur
+=========================================================
+
+INSTALLATION
+1. Décompresser le dossier RoboGestion où vous voulez (ex. Documents\RoboGestion).
+   Ne plus le déplacer ensuite : les tâches planifiées pointent vers ce dossier.
+2. Double-cliquer sur « Lancer RoboGestion.cmd ».
+
+UTILISATION
+1. Remplir le nom, la source, la destination et le mode.
+   - Copie : ajoute et met à jour, ne supprime jamais rien (le plus sûr).
+   - Miroir : la destination devient identique à la source (supprime ce qui est en trop).
+   - Déplacement : copie puis supprime les fichiers de la source.
+2. Cliquer sur « Tester (simulation) » : Robocopy affiche ce qu'il ferait, sans rien toucher.
+3. Choisir une fréquence (ou « Aucune ») puis cliquer sur « Enregistrer et planifier ».
+4. La liste en haut affiche toutes les tâches, leur prochaine exécution et le dernier résultat.
+   (Orange = planification non installée ; rouge = dernière exécution en erreur.)
+
+CONTENU DU DOSSIER
+- Scripts\   : un fichier .cmd par tâche (lançable seul par double-clic) + sa configuration .json
+- Journaux\  : un journal par tâche (.log, rotation automatique à 5 Mo) + historique.csv
+- Les tâches apparaissent dans le Planificateur de tâches Windows sous le nom « RoboGestion - <nom> ».
+
+POURQUOI AUCUN DROIT ADMINISTRATEUR N'EST NÉCESSAIRE
+- Les tâches sont créées sous votre propre compte, en mode « uniquement si l'utilisateur est connecté ».
+  Elles s'exécutent donc quand votre session est ouverte (même verrouillée), pas quand vous êtes déconnecté.
+- Robocopy est utilisé avec /COPY:DAT (données, attributs, dates) : les options qui exigent des droits
+  administrateur (/B, /COPYALL, copie des permissions NTFS) ne sont pas utilisées.
+- Si une tâche à l'ouverture de session est refusée par le Planificateur, un raccourci est placé à la
+  place dans votre dossier Démarrage.
+
+CODES DE RETOUR ROBOCOPY (colonne « Code » de l'historique)
+0 = rien à copier   1 = fichiers copiés   2-7 = différences sans erreur (OK)   8 et plus = ERREUR
+
+LIMITES À CONNAÎTRE
+- Windows 10 ou 11 recommandé.
+- Si le poste interdit les scripts PowerShell par stratégie de groupe, l'outil ne s'ouvrira pas :
+  il faut alors en parler au service informatique.
+- Un lecteur réseau (ex. H:) doit être connecté au moment de l'exécution ; préférer le chemin
+  complet \\serveur\partage, plus fiable dans une tâche planifiée.
+- Si l'exécution en arrière-plan ne démarre pas (wscript bloqué sur certains postes), décocher
+  « Exécuter en arrière-plan » : une fenêtre s'ouvrira alors pendant la copie.
