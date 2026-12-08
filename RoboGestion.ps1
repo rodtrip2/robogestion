@@ -34,6 +34,38 @@ if (-not (Test-Path -LiteralPath $Launcher)) {
     [IO.File]::WriteAllText($Launcher, $vbs, [Text.Encoding]::ASCII)
 }
 
+$ManualHelper = Join-Path $ScriptsDir '_execution_manuelle.ps1'
+$helperCode = @'
+# Généré par RoboGestion : exécution manuelle d'une copie avec progression
+param([string]$CmdPath, [string]$Titre)
+try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
+try { $Host.UI.RawUI.WindowTitle = "RoboGestion - $Titre (copie en cours)" } catch { }
+# Désactive le mode « Édition rapide » : un clic dans la fenêtre ne met plus la copie en pause
+try {
+    Add-Type -Namespace RoboGestion -Name ConsoleMode -MemberDefinition @"
+[DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int nStdHandle);
+[DllImport("kernel32.dll")] public static extern bool GetConsoleMode(IntPtr hConsoleHandle, out uint lpMode);
+[DllImport("kernel32.dll")] public static extern bool SetConsoleMode(IntPtr hConsoleHandle, uint dwMode);
+"@
+    $h = [RoboGestion.ConsoleMode]::GetStdHandle(-10)
+    $m = [uint32]0
+    if ([RoboGestion.ConsoleMode]::GetConsoleMode($h, [ref]$m)) {
+        $n = $m
+        if ($n -band 0x40) { $n = $n - 0x40 }     # retire ENABLE_QUICK_EDIT_MODE
+        $n = $n -bor 0x80                          # ENABLE_EXTENDED_FLAGS
+        [void][RoboGestion.ConsoleMode]::SetConsoleMode($h, [uint32]$n)
+    }
+} catch { }
+& $CmdPath /progression
+$rc = $LASTEXITCODE
+try { $Host.UI.RawUI.WindowTitle = "RoboGestion - $Titre (terminée)" } catch { }
+Write-Host ''
+if ($rc -ge 8) { Write-Host "Copie terminée AVEC DES ERREURS ou non lancée (code $rc) : consultez le journal." -ForegroundColor Red }
+else { Write-Host "Copie terminée sans erreur (code $rc)." -ForegroundColor Green }
+[void](Read-Host 'Appuyez sur Entrée pour fermer cette fenêtre')
+'@
+[IO.File]::WriteAllText($ManualHelper, $helperCode, (New-Object System.Text.UTF8Encoding($true)))
+
 $HasTaskModule = [bool](Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)
 
 # --------------------------------------------------------------------------
@@ -91,7 +123,6 @@ function Get-RoboArgs($j) {
     $a.Add("/R:$([int]$j.Tentatives)")
     $a.Add("/W:$([int]$j.Attente)")
     $a.Add('/XJ')   # ignore les jonctions (évite les boucles dans les profils Windows)
-    $a.Add('/NP')   # pas de pourcentage dans le journal
     $xf = @(Split-List $j.ExclFichiers)
     if ($xf.Count -gt 0) { $a.Add('/XF'); foreach ($x in $xf) { $a.Add((Add-Quotes $x)) } }
     $xd = @(Split-List $j.ExclDossiers)
@@ -125,6 +156,10 @@ function Save-Job($j) {
         'set "LOCK=%LOG%.verrou"'
         'if not exist "%HIST%" >"%HIST%" echo Date;Heure;Tache;Code;Etat'
         'rem Verrou : le fichier reste ouvert pendant toute la copie, une 2e instance ne peut pas l''ouvrir'
+        'rem /NP (pas de pourcentage) sauf lancement manuel avec progression'
+        'set "NP=/NP"'
+        'if /i "%~1"=="/progression" set "NP="'
+        "title RoboGestion - $($j.Nom)"
         'set "RC="'
         '2>nul (9>"%LOCK%" call :copie)'
         'if not defined RC goto :deja'
@@ -142,7 +177,7 @@ function Save-Job($j) {
         ':copie'
         'rem Rotation du journal au-dela de 5 Mo'
         'if exist "%LOG%" for %%A in ("%LOG%") do if %%~zA GTR 5000000 move /y "%LOG%" "%LOG%.old" >nul'
-        "robocopy $robo /TEE /UNILOG+:`"%LOG%`""
+        "robocopy $robo %NP% /TEE /UNILOG+:`"%LOG%`""
         'set "RC=%ERRORLEVEL%"'
         'exit /b 0'
     )
@@ -292,7 +327,7 @@ $lblList.Font = $bold
 $lv = New-Ctl ListView 10 30 1144 160 $form
 $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.GridLines = $true; $lv.MultiSelect = $false; $lv.HideSelection = $false
 foreach ($col in @(@('Nom', 160), @('Source', 230), @('Destination', 230), @('Mode', 85),
-                   @('Planification', 160), @('Prochaine exécution', 120), @('Dernier résultat', 155))) {
+                   @('Planification', 160), @('Prochaine exécution', 120), @('État / dernier résultat', 155))) {
     [void]$lv.Columns.Add($col[0], $col[1])
 }
 
@@ -491,7 +526,7 @@ function Update-Preview {
         return
     }
     $log = (Get-Paths $(if ($j.Nom) { $j.Nom } else { 'NomDeLaTache' })).Log
-    $tbPrev.Text = "robocopy $(Get-RoboArgs $j) /TEE /UNILOG+:`"$log`""
+    $tbPrev.Text = "robocopy $(Get-RoboArgs $j) /NP /TEE /UNILOG+:`"$log`""
 }
 
 function Test-Job($j, [bool]$forSave = $true) {
@@ -510,11 +545,71 @@ function Test-Job($j, [bool]$forSave = $true) {
     return $null
 }
 
+function Get-HistMap {
+    $m = @{}
+    foreach ($h in (Get-History)) { $m[[string]$h.Tache] = $h }
+    return $m
+}
+
+function Get-ResultInfo([string]$name, $hist) {
+    if (-not $hist.ContainsKey($name)) { return @{ Text = 'Jamais exécutée'; Color = $null } }
+    $h = $hist[$name]
+    $heure = ([string]$h.Heure).Trim()
+    $heure = $heure.Substring(0, [math]::Min(5, $heure.Length))
+    $c = $null
+    if ($h.Etat -eq 'ERREUR') { $c = [System.Drawing.Color]::Firebrick }
+    elseif ($h.Etat -eq 'DEJA EN COURS') { $c = [System.Drawing.Color]::DarkOrange }
+    return @{ Text = "$($h.Date) $heure : $($h.Etat)"; Color = $c }
+}
+
+# Copies Robocopy en cours : repérées par le chemin de leur journal dans la ligne de commande
+function Get-RunningCopies {
+    $r = @()
+    try {
+        foreach ($pr in (Get-CimInstance Win32_Process -Filter "Name='robocopy.exe'" -ErrorAction Stop)) {
+            if ($pr.CommandLine) { $r += [pscustomobject]@{ Cmd = [string]$pr.CommandLine; Debut = $pr.CreationDate } }
+        }
+    } catch { }
+    return $r
+}
+
+function Find-Running($running, [string]$name) {
+    $log = (Get-Paths $name).Log
+    foreach ($x in @($running)) {
+        if ($x -and $x.Cmd.IndexOf($log, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            if ($x.Debut) { return $x.Debut } else { return (Get-Date) }
+        }
+    }
+    return $null
+}
+
+$script:BaseColors = @{}
+function Update-RunState {
+    if ($lv.Items.Count -eq 0) { return }
+    $running = @(Get-RunningCopies)
+    $hist = $null
+    foreach ($it in $lv.Items) {
+        $name = [string]$it.Tag
+        $debut = Find-Running $running $name
+        if ($debut) {
+            $txt = "En cours depuis $($debut.ToString('HH:mm'))"
+            if ($it.SubItems[6].Text -ne $txt) {
+                $it.SubItems[6].Text = $txt
+                $it.ForeColor = [System.Drawing.Color]::RoyalBlue
+            }
+        } elseif ($it.SubItems[6].Text -like 'En cours depuis*') {
+            if ($null -eq $hist) { $hist = Get-HistMap }
+            $ri = Get-ResultInfo $name $hist
+            $it.SubItems[6].Text = $ri.Text
+            $it.ForeColor = if ($ri.Color) { $ri.Color } else { $script:BaseColors[$name] }
+        }
+    }
+}
+
 function Update-List([string]$select = $null) {
     $lv.BeginUpdate()
     $lv.Items.Clear()
-    $hist = @{}
-    foreach ($h in (Get-History)) { $hist[$h.Tache] = $h }
+    $hist = Get-HistMap
     $tasks = @{}
     if ($HasTaskModule) {
         try { Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object { $_.TaskName -like "$TaskPrefix*" } |
@@ -548,19 +643,16 @@ function Update-List([string]$select = $null) {
         }
         [void]$item.SubItems.Add($next)
 
-        $res = 'Jamais exécutée'
-        if ($hist.ContainsKey([string]$j.Nom)) {
-            $h = $hist[[string]$j.Nom]
-            $res = "$($h.Date) $($h.Heure.Trim().Substring(0, [math]::Min(5, $h.Heure.Trim().Length))) : $($h.Etat)"
-            if ($h.Etat -eq 'ERREUR') { $item.ForeColor = [System.Drawing.Color]::Firebrick }
-            elseif ($h.Etat -eq 'DEJA EN COURS') { $item.ForeColor = [System.Drawing.Color]::DarkOrange }
-        }
-        [void]$item.SubItems.Add($res)
+        $script:BaseColors[[string]$j.Nom] = $item.ForeColor
+        $ri = Get-ResultInfo ([string]$j.Nom) $hist
+        if ($ri.Color) { $item.ForeColor = $ri.Color }
+        [void]$item.SubItems.Add($ri.Text)
         $item.Tag = [string]$j.Nom
         [void]$lv.Items.Add($item)
         if ($select -and $j.Nom -eq $select) { $item.Selected = $true; $item.EnsureVisible() }
     }
     $lv.EndUpdate()
+    Update-RunState
 }
 
 function Show-History {
@@ -705,8 +797,11 @@ $btnRun.Add_Click({
         if (-not $script:CurrentName) { Show-Msg 'Enregistrez d''abord la tâche (ou sélectionnez-la dans la liste).'; return }
         $p = Get-Paths $script:CurrentName
         if (-not (Test-Path -LiteralPath $p.Cmd)) { Show-Msg "Script introuvable : $($p.Cmd)" 'Error'; return }
-        Start-Process -FilePath 'cmd.exe' -ArgumentList ('/s /k ""' + $p.Cmd + '""') -WorkingDirectory $ScriptsDir
-        Set-Status "Exécution lancée : $($script:CurrentName). Cliquez sur « Actualiser » une fois terminée."
+        $debut = Find-Running (Get-RunningCopies) $script:CurrentName
+        if ($debut) { Show-Msg "Cette copie est déjà en cours depuis $($debut.ToString('HH:mm')). Attendez qu'elle se termine."; return }
+        Start-Process -FilePath 'powershell.exe' -WorkingDirectory $ScriptsDir -ArgumentList (
+            '-NoProfile -ExecutionPolicy Bypass -File "' + $ManualHelper + '" -CmdPath "' + $p.Cmd + '" -Titre "' + $script:CurrentName + '"')
+        Set-Status "Copie lancée : $($script:CurrentName). Son état s'affiche dans la liste et se met à jour tout seul."
     }
 })
 
@@ -750,11 +845,18 @@ $btnDir.Add_Click({ Start-Process explorer.exe -ArgumentList ('"' + $Root + '"')
 # --------------------------------------------------------------------------
 #  Démarrage
 # --------------------------------------------------------------------------
+# Met à jour toutes les 4 secondes l'état « en cours » des copies, sans recharger le formulaire
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 4000
+$timer.Add_Tick({ try { Update-RunState } catch { } })
+$form.Add_FormClosing({ $timer.Stop() })
+
 $form.Add_Shown({
     Invoke-Safe {
         # Régénère les scripts existants pour qu'ils profitent des corrections de la version actuelle
         foreach ($j in (Get-Jobs)) { try { Save-Job $j } catch { } }
         Reset-Form; Update-PlanControls; Update-Preview; Update-List
+        $timer.Start()
         if (-not $HasTaskModule) { Set-Status 'Module de planification indisponible : seule l''option « À l''ouverture de session » fonctionnera.' $true }
         else { Set-Status "Prêt. Scripts enregistrés dans : $ScriptsDir" }
     }

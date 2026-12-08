@@ -5,7 +5,8 @@ Outil Windows avec interface graphique pour **rédiger, lister et planifier des 
 ## Fonctionnalités
 
 - **Rédaction automatique** : un formulaire (source, destination, mode, options, exclusions) génère la commande Robocopy en direct, puis un script `.cmd` par tâche.
-- **Liste des tâches** : planification, prochaine exécution et dernier résultat de chaque tâche ; historique complet des exécutions ; export CSV.
+- **Liste des tâches** : planification, prochaine exécution, copie **en cours** (mise à jour automatique) et dernier résultat de chaque tâche ; historique complet des exécutions ; export CSV.
+- **Exécution manuelle** : progression fichier par fichier affichée ; un clic dans la fenêtre ne met plus la copie en pause ; une même copie ne peut pas tourner deux fois en même temps.
 - **Planification** : tous les jours, certains jours, toutes les X heures ou à l'ouverture de session, via le Planificateur de tâches Windows, sous le compte de l'utilisateur. Exécution possible en arrière-plan, sans fenêtre.
 - **Simulation** : bouton « Tester » (Robocopy `/L`) pour voir ce qui serait copié ou supprimé, sans rien modifier.
 - **Sécurité** : confirmation obligatoire pour les modes Miroir et Déplacement ; blocage si la destination est dans la source.
