@@ -122,15 +122,29 @@ function Save-Job($j) {
         'setlocal'
         "set `"LOG=$log`""
         "set `"HIST=$hist`""
+        'set "LOCK=%LOG%.verrou"'
+        'if not exist "%HIST%" >"%HIST%" echo Date;Heure;Tache;Code;Etat'
+        'rem Verrou : le fichier reste ouvert pendant toute la copie, une 2e instance ne peut pas l''ouvrir'
+        'set "RC="'
+        '2>nul (9>"%LOCK%" call :copie)'
+        'if not defined RC goto :deja'
+        'set "ETAT=OK"'
+        'if %RC% GEQ 8 set "ETAT=ERREUR"'
+        ">>`"%HIST%`" echo %DATE%;%TIME:~0,8%;$($j.Nom);%RC%;%ETAT%"
+        'endlocal & exit /b %RC%'
+        ''
+        ':deja'
+        'echo.'
+        'echo Cette copie est deja en cours d execution (autre fenetre ou tache planifiee). Rien n a ete lance.'
+        ">>`"%HIST%`" echo %DATE%;%TIME:~0,8%;$($j.Nom);-;DEJA EN COURS"
+        'endlocal & exit /b 16'
+        ''
+        ':copie'
         'rem Rotation du journal au-dela de 5 Mo'
         'if exist "%LOG%" for %%A in ("%LOG%") do if %%~zA GTR 5000000 move /y "%LOG%" "%LOG%.old" >nul'
         "robocopy $robo /TEE /UNILOG+:`"%LOG%`""
         'set "RC=%ERRORLEVEL%"'
-        'set "ETAT=OK"'
-        'if %RC% GEQ 8 set "ETAT=ERREUR"'
-        'if not exist "%HIST%" >"%HIST%" echo Date;Heure;Tache;Code;Etat'
-        ">>`"%HIST%`" echo %DATE%;%TIME:~0,8%;$($j.Nom);%RC%;%ETAT%"
-        'endlocal & exit /b %RC%'
+        'exit /b 0'
     )
     [IO.File]::WriteAllText($p.Cmd, (($lines -join "`r`n") + "`r`n"), $Utf8NoBom)
     [IO.File]::WriteAllText($p.Json, ($j | ConvertTo-Json -Depth 5), $Utf8NoBom)
@@ -539,6 +553,7 @@ function Update-List([string]$select = $null) {
             $h = $hist[[string]$j.Nom]
             $res = "$($h.Date) $($h.Heure.Trim().Substring(0, [math]::Min(5, $h.Heure.Trim().Length))) : $($h.Etat)"
             if ($h.Etat -eq 'ERREUR') { $item.ForeColor = [System.Drawing.Color]::Firebrick }
+            elseif ($h.Etat -eq 'DEJA EN COURS') { $item.ForeColor = [System.Drawing.Color]::DarkOrange }
         }
         [void]$item.SubItems.Add($res)
         $item.Tag = [string]$j.Nom
@@ -566,7 +581,7 @@ function Show-History {
         $it = New-Object System.Windows.Forms.ListViewItem([string]$r.Date)
         foreach ($v in @($r.Heure, $r.Tache, $r.Code, $r.Etat)) { [void]$it.SubItems.Add([string]$v) }
         $code = 0; [void][int]::TryParse([string]$r.Code, [ref]$code)
-        [void]$it.SubItems.Add((Get-CodeText $code))
+        [void]$it.SubItems.Add($(if ($r.Etat -eq 'DEJA EN COURS') { 'non lancée (déjà en cours)' } else { Get-CodeText $code }))
         if ($r.Etat -eq 'ERREUR') { $it.ForeColor = [System.Drawing.Color]::Firebrick }
         [void]$l.Items.Add($it)
     }
@@ -737,6 +752,8 @@ $btnDir.Add_Click({ Start-Process explorer.exe -ArgumentList ('"' + $Root + '"')
 # --------------------------------------------------------------------------
 $form.Add_Shown({
     Invoke-Safe {
+        # Régénère les scripts existants pour qu'ils profitent des corrections de la version actuelle
+        foreach ($j in (Get-Jobs)) { try { Save-Job $j } catch { } }
         Reset-Form; Update-PlanControls; Update-Preview; Update-List
         if (-not $HasTaskModule) { Set-Status 'Module de planification indisponible : seule l''option « À l''ouverture de session » fonctionnera.' $true }
         else { Set-Status "Prêt. Scripts enregistrés dans : $ScriptsDir" }
